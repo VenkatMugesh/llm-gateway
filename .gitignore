@@ -4,6 +4,7 @@ __pycache__/
 venv/
 .env
 .env.*
+api-key.env
 *.pem
 *.key
 .DS_Store

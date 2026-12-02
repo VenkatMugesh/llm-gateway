@@ -1,0 +1,5 @@
+groq>=1.7
+httpx
+pydantic>=2
+pytest
+fastapi
