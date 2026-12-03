@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Protocol
+from typing import AsyncIterator, Protocol
 
 from gateway.schemas import ChatRequest
 
@@ -12,12 +12,31 @@ class ProviderReply:
     output_tokens: int
 
 
+@dataclass(frozen=True, slots=True)
+class Delta:
+    """One piece of streamed text."""
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Done:
+    """End of a stream. Usage is None if the provider didn't report it."""
+    finish_reason: str
+    input_tokens: int | None
+    output_tokens: int | None
+
+
+StreamEvent = Delta | Done
+
+
 class Provider(Protocol):
     name: str
     price_in: float             # $ per million input tokens
     price_out: float            # $ per million output tokens
 
     async def complete(self, req: ChatRequest) -> ProviderReply: ...
+
+    def stream(self, req: ChatRequest) -> AsyncIterator[StreamEvent]: ...
 
 
 # ---- errors: one class per row of the error policy table ----
@@ -54,3 +73,10 @@ class ProviderConfigError(ProviderFailure):
 
 class ProviderInvalidResponse(ProviderFailure):
     """Provider answered 200 but the body is unusable. Client sees 502 if all fail."""
+
+
+class CircuitOpen(ProviderFailure):
+    """The breaker for this provider is open (or its single probe is in flight). Not called."""
+    def __init__(self, provider: str, retry_after: float):
+        super().__init__(provider, f"circuit open, retry in {retry_after:.1f}s")
+        self.retry_after = retry_after

@@ -29,3 +29,19 @@ class RateLimited(GatewayError):
     def __init__(self, message: str, retry_after: int):
         super().__init__(message, {"Retry-After": str(retry_after)})
         self.retry_after = retry_after
+
+
+class BadGateway(GatewayError):
+    status, type = 502, "bad_gateway"
+
+
+class ServiceUnavailable(GatewayError):
+    status, type = 503, "service_unavailable"
+
+    def __init__(self, message: str, retry_after: int):
+        super().__init__(message, {"Retry-After": str(retry_after)})
+        self.retry_after = retry_after
+
+
+class DeadlineExceeded(GatewayError):
+    status, type = 504, "deadline_exceeded"
