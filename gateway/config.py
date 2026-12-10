@@ -14,6 +14,7 @@ class Tenant:
     rpm: int
     tpm: int
     aliases: frozenset[str]
+    semantic_cache: bool = False     # off unless measured safe for this tenant's traffic
 
 
 @dataclass(frozen=True, slots=True)

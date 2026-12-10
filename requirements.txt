@@ -3,3 +3,6 @@ httpx
 pydantic>=2
 pytest
 fastapi
+uvicorn
+# optional, only for scripts/semantic_threshold.py:
+# spacy + en_core_web_md, or fastembed

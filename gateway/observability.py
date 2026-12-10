@@ -75,6 +75,9 @@ class RequestRecord:
     usage_source: str | None = None             # "reported" or "estimated"
     cost_usd: float = 0.0
     finish: str | None = None                   # stop, length, stream_error, client_left
+    cache: str | None = None                    # off, miss, hit_exact, hit_semantic, coalesced
+    cache_similarity: float | None = None       # best cosine seen (semantic lookups only)
+    saved_usd: float = 0.0                      # cost of the original call, on a hit
     log: AttemptLog = field(default_factory=AttemptLog)
 
     def fields(self) -> dict:
@@ -108,6 +111,7 @@ class Metrics:
         self.outcomes: dict[str, deque[bool]] = defaultdict(lambda: deque(maxlen=window))
         self.tenant_cost: dict[str, float] = defaultdict(float)
         self.tenant_requests: dict[str, int] = defaultdict(int)
+        self.tenant_cache: dict[str, dict] = defaultdict(lambda: {"hits": 0, "misses": 0, "saved_usd": 0.0})
 
     def observe(self, rec: RequestRecord) -> None:
         kind = "stream_ttft" if rec.stream else "complete"
@@ -119,6 +123,19 @@ class Metrics:
         if rec.tenant:
             self.tenant_requests[rec.tenant] += 1
             self.tenant_cost[rec.tenant] += rec.cost_usd
+            c = self.tenant_cache[rec.tenant]
+            if rec.cache in ("hit_exact", "hit_semantic", "coalesced"):
+                c["hits"] += 1
+                c["saved_usd"] += rec.saved_usd
+            elif rec.cache == "miss":
+                c["misses"] += 1
+
+    def cache_stats(self, tenant: str) -> dict:
+        c = self.tenant_cache[tenant]
+        looked_up = c["hits"] + c["misses"]          # "off" requests are not in the hit rate
+        return {"hits": c["hits"], "misses": c["misses"],
+                "hit_rate": round(c["hits"] / looked_up, 3) if looked_up else None,
+                "saved_usd": round(c["saved_usd"], 8)}
 
     def provider_stats(self) -> dict:
         out: dict[str, dict] = {}
