@@ -26,7 +26,9 @@ def default_routes() -> dict:
 
 def create_app(keys: dict[str, KeyRecord], clock=None, routes=None,
                stream_idle_s: float = 10.0, tenants: dict[str, Tenant] | None = None,
-               semantic: SemanticIndex | None = None, cache_ttl_s: float = 3600.0) -> FastAPI:
+               semantic: SemanticIndex | None = None, cache_ttl_s: float = 3600.0,
+               provider_limits: dict | None = None, attempt_timeouts: dict | None = None,
+               max_in_flight: dict | None = None, deadline_s: float = 3.0) -> FastAPI:
     tenants = tenants or TENANTS
 
     @asynccontextmanager
@@ -37,7 +39,9 @@ def create_app(keys: dict[str, KeyRecord], clock=None, routes=None,
         app.state.limiters = {t.id: TenantLimiter(t, **kw) for t in tenants.values()}
         app.state.stream_idle_s = stream_idle_s
         app.state.router = Router(routes or default_routes(),
-                                  clock=clock or time.monotonic, breaker_clock=clock or time.monotonic)
+                                  clock=clock or time.monotonic, breaker_clock=clock or time.monotonic,
+                                  limits=provider_limits, attempt_timeouts=attempt_timeouts,
+                                  max_in_flight=max_in_flight, deadline_s=deadline_s)
         app.state.cache = ResponseCache(ttl_s=cache_ttl_s, clock=clock or time.monotonic,
                                         semantic=semantic)
         yield
@@ -93,13 +97,13 @@ def create_app(keys: dict[str, KeyRecord], clock=None, routes=None,
         reserved = limiter.reserve_tpm(req)                   # only misses pay for tokens
         log = rec.log                                         # retries, errors, attempts go in the log line
         if req.stream:
-            return await stream_chat(req, request, limiter, reserved, log, rec, p.tenant.id, lk)
+            return await stream_chat(req, request, limiter, reserved, log, rec, p.tenant, lk)
 
         fut = cache.lead(lk.key) if lk is not None else None  # identical misses wait for us
         saved_entry = None
         try:
             try:
-                reply, served_by = await request.app.state.router.complete(req, log)
+                reply, served_by = await request.app.state.router.complete(req, log, p.tenant.priority)
             except BaseException:                             # any failure, incl. client disconnect
                 limiter.refund_tpm(reserved)                  # tenants don't pay for our failures
                 raise
@@ -142,11 +146,11 @@ def create_app(keys: dict[str, KeyRecord], clock=None, routes=None,
         rec.input_tokens, rec.output_tokens = input_tokens, output_tokens
         rec.cost_usd = round(cost_usd(p.price_in, p.price_out, input_tokens, output_tokens), 8)
 
-    async def stream_chat(req, request, limiter, reserved, log, rec, tenant_id, lk):
+    async def stream_chat(req, request, limiter, reserved, log, rec, tenant, lk):
         router = request.app.state.router
         cache: ResponseCache = request.app.state.cache
         try:
-            first, agen, served_by = await router.open_stream(req, log)   # failover happens only here
+            first, agen, served_by = await router.open_stream(req, log, tenant.priority)  # failover only here
         except BaseException:
             limiter.refund_tpm(reserved)          # nothing streamed: status is still ours to choose
             if lk is not None:
@@ -185,16 +189,18 @@ def create_app(keys: dict[str, KeyRecord], clock=None, routes=None,
                 yield f"event: error\ndata: {json.dumps({'type': kind, 'message': 'stream ended early'})}\n\n"
             finally:
                 await agen.aclose()                               # also runs when the client disconnects
+                router.release(served_by)                         # the provider slot held since open_stream
                 if done is not None and done.input_tokens is not None:
                     tin, tout, source = done.input_tokens, done.output_tokens, "reported"
                 else:                                             # cut, stalled or no usage reported
                     tin, tout, source = estimate_tokens(req), math.ceil(streamed_chars / 4), "estimated"
                 limiter.settle_tpm(reserved, tin + tout)          # pay for what was produced
+                router.settle_stream(served_by, req, tin + tout)  # and the provider's bucket too
                 price(rec, request, served_by, tin, tout, source)
                 rec.finish = (done.finish_reason if done else "stream_error" if failed else "client_left")
                 if lk is not None:
                     if done is not None:                          # only a stream that reached Done
-                        cache.save(tenant_id, lk.key, CachedReply(
+                        cache.save(tenant.id, lk.key, CachedReply(
                             "".join(pieces), done.finish_reason, tin, tout, served_by, rec.cost_usd))
                     cache.forget_pending(lk.key)
 
@@ -219,6 +225,11 @@ def create_app(keys: dict[str, KeyRecord], clock=None, routes=None,
     @app.get("/v1/providers")
     async def providers(request: Request, p: Principal = Depends(principal)):
         require(p, "stats:read")      # provider health is shared; tenant numbers never appear here
-        return request.app.state.metrics.provider_stats()
+        out = request.app.state.metrics.provider_stats()
+        for name, lim in request.app.state.router.limiters.items():
+            out.setdefault(name, {})["limiter"] = {
+                "requests_left": round(lim.requests.tokens, 1), "tokens_left": round(lim.tokens.tokens),
+                "rate_factor": round(lim.factor, 2)}
+        return out
 
     return app

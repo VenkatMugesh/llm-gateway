@@ -1,4 +1,5 @@
 import asyncio
+import random
 
 from gateway.schemas import ChatRequest
 from gateway.providers.base import (
@@ -77,3 +78,68 @@ class FakeProvider:
             yield Done("stop", input_tokens, self.words)
         finally:
             self.streams_closed += 1                       # runs on normal end, error, or aclose()
+
+
+class SimulatedProvider:
+    """A provider with fixed capacity, for load tests: `slots` calls are served at once and each
+    takes a random service time; extra calls wait in the provider's own queue.
+
+    Like a real remote server, it does NOT stop when the caller gives up: a request that timed
+    out on our side keeps its place in the queue and still uses a slot. That wasted work is what
+    turns overload into congestion collapse."""
+
+    def __init__(self, name: str, slots: int = 5, service_s: tuple[float, float] = (1.0, 1.5),
+                 fail_rate: float = 0.0, seed: int = 0,
+                 price_in: float = 0.30, price_out: float = 0.60):
+        self.name = name
+        self.slots = slots
+        self.service_s = service_s
+        self.fail_rate = fail_rate
+        self.rng = random.Random(seed)             # seeded: the same run gives the same numbers
+        self.price_in = price_in
+        self.price_out = price_out
+        self._sem: asyncio.Semaphore | None = None
+        self._loop = None
+        self.started = 0          # calls that got a slot
+        self.finished = 0         # calls that completed their service time
+        self.wasted = 0           # completed after the caller had already given up
+        self.in_queue = 0
+        self.max_queue = 0
+
+    def _semaphore(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()         # one semaphore per event loop (tests use many)
+        if self._loop is not loop:
+            self._sem, self._loop = asyncio.Semaphore(self.slots), loop
+        return self._sem
+
+    async def complete(self, req: ChatRequest) -> ProviderReply:
+        service = self.rng.uniform(*self.service_s)
+        fails = self.rng.random() < self.fail_rate
+        caller = {"gone": False}
+        work = asyncio.ensure_future(self._work(service, fails, caller))
+        try:
+            return await asyncio.shield(work)    # our timeout cancels the WAIT, not the work
+        except asyncio.CancelledError:
+            caller["gone"] = True
+            raise
+
+    async def _work(self, service: float, fails: bool, caller: dict) -> ProviderReply:
+        sem = self._semaphore()
+        self.in_queue += 1
+        self.max_queue = max(self.max_queue, self.in_queue)
+        async with sem:
+            self.in_queue -= 1
+            self.started += 1
+            await asyncio.sleep(service)
+            self.finished += 1
+            if caller["gone"]:
+                self.wasted += 1
+        if fails:
+            raise ProviderError(self.name, "simulated 500")
+        return ProviderReply(text=f"reply from {self.name}", finish_reason="stop",
+                             input_tokens=10, output_tokens=20)
+
+    async def stream(self, req: ChatRequest):
+        reply = await self.complete(req)
+        yield Delta(reply.text)
+        yield Done(reply.finish_reason, reply.input_tokens, reply.output_tokens)

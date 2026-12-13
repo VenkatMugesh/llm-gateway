@@ -21,13 +21,18 @@ class TokenBucket:
         self.tokens = min(self.capacity, self.tokens + (now - self.updated) * self.refill_per_s)
         self.updated = now
 
-    def try_acquire(self, n: float) -> float:
-        """Take n tokens. Returns 0.0 on success, else seconds until n would fit."""
+    def wait_for(self, n: float, keep: float = 0.0) -> float:
+        """Seconds until n tokens can be taken while `keep` tokens stay behind. 0.0 = now. Takes nothing."""
         self._refill()
-        if self.tokens >= n:
+        short = n + keep - self.tokens
+        return 0.0 if short <= 0 else short / self.refill_per_s
+
+    def try_acquire(self, n: float, keep: float = 0.0) -> float:
+        """Take n tokens, leaving at least `keep` behind. Returns 0.0 on success, else seconds to wait."""
+        wait = self.wait_for(n, keep)
+        if wait == 0.0:
             self.tokens -= n
-            return 0.0
-        return (n - self.tokens) / self.refill_per_s
+        return wait
 
     def adjust(self, delta: float) -> None:
         """+delta refunds unused tokens; -delta charges extra (may go below 0)."""

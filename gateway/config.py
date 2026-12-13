@@ -15,6 +15,7 @@ class Tenant:
     tpm: int
     aliases: frozenset[str]
     semantic_cache: bool = False     # off unless measured safe for this tenant's traffic
+    priority: str = "normal"         # high (e.g. support), normal, low (batch: never fails over)
 
 
 @dataclass(frozen=True, slots=True)

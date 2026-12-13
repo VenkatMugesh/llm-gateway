@@ -6,14 +6,18 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 from gateway.breaker import CircuitBreaker
+from gateway.provider_limits import ProviderLimiter
 from gateway.providers.base import (
-    CircuitOpen, Provider, ProviderReply, ProviderFailure, ProviderError,
+    CircuitOpen, Provider, ProviderReply, ProviderFailure, ProviderError, ProviderBadRequest,
     ProviderInvalidResponse, ProviderRateLimited, ProviderTimeout, ProviderConfigError,
 )
 from gateway.schemas import ChatRequest
 
 RETRYABLE = (ProviderError, ProviderInvalidResponse)
 COUNTS_IN_BREAKER = (ProviderError, ProviderInvalidResponse, ProviderTimeout, ProviderConfigError)
+# The provider rejected or never processed these, so it counted no tokens: give them back.
+# Timeout, invalid body and cancel keep the reservation: the provider may have generated (and counted) it.
+NOT_PROCESSED = (ProviderError, ProviderRateLimited, ProviderBadRequest, ProviderConfigError)
 
 
 class Deadline:
@@ -101,6 +105,7 @@ async def call_with_retry(
     rand: Callable[[], float] = random.random,
     max_attempts: int = 2, base_delay: float = 0.5, max_delay: float = 0.5,
     min_attempt_s: float = 0.5,
+    limiter: ProviderLimiter | None = None, priority: str = "normal", reserve_tokens: int = 0,
 ) -> ProviderReply:
     """Returns whatever `call` returns (a ProviderReply by default)."""
     wait = cooldowns.remaining(provider.name)
@@ -114,6 +119,14 @@ async def call_with_retry(
     attempt = 1
     while True:
         limit = None if attempt_timeout is None else min(attempt_timeout, deadline.remaining())
+        if limiter is not None:                       # every attempt is a request the provider counts
+            wait = limiter.try_take(reserve_tokens, priority)
+            if wait:
+                e = ProviderRateLimited(provider.name, "gateway limit for this provider reached",
+                                        retry_after=wait)
+                _record(breaker, e)                   # not called: frees the probe slot if we held it
+                log.errors.append(f"{provider.name}:OverLimit")
+                raise e                               # router fails over, as for a real 429
         try:
             started = time.perf_counter()
             try:
@@ -126,12 +139,21 @@ async def call_with_retry(
                     raise ProviderTimeout(provider.name, f"no answer within {limit:.2f}s") from e
             except BaseException as e:
                 log.attempt(provider.name, started, type(e).__name__)
+                if limiter is not None and isinstance(e, NOT_PROCESSED):
+                    limiter.refund_tokens(reserve_tokens)
                 raise
             log.attempt(provider.name, started, "ok")
+            if limiter is not None:
+                limiter.on_success()
+                if isinstance(reply, ProviderReply):  # a stream settles at its end, in the app
+                    limiter.settle(reserve_tokens, reply.input_tokens + reply.output_tokens)
         except ProviderRateLimited as e:
             _record(breaker, e)
             log.errors.append(f"{provider.name}:{type(e).__name__}")
-            cooldowns.block(provider.name, e.retry_after)
+            if limiter is not None:
+                limiter.on_rate_limited()             # slow down; don't block the provider outright
+            else:
+                cooldowns.block(provider.name, e.retry_after)
             raise
         except RETRYABLE as e:
             _record(breaker, e)                       # every call counts, retried or not
