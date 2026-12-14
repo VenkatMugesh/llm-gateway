@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  image:
+    needs: test                       # don't build an image from code whose tests fail
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t llm-gateway:ci .
+      - name: Smoke test the image (fake providers, no secrets)
+        run: |
+          docker run -d --name gw -p 8000:8000 -e DEMO_API_KEY=ci-demo-key llm-gateway:ci
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:8000/healthz && break; sleep 1; done
+          curl -fs http://127.0.0.1:8000/v1/chat/completions \
+            -H "Authorization: Bearer ci-demo-key" -H "Content-Type: application/json" \
+            -d '{"model":"fast","messages":[{"role":"user","content":"hi"}],"max_tokens":20}'
+      - if: failure()
+        run: docker logs gw
