@@ -65,6 +65,12 @@ def create_app(keys: dict[str, KeyRecord], clock=None, routes=None,
         rec.tenant, rec.key_id = p.tenant.id, p.key_id     # the key id, never the key
         return p
 
+    @app.get("/healthz")
+    async def healthz():
+        """Liveness for Docker and load balancers: no auth, no provider calls, no tenant data.
+        It says "this process is up", not "providers are healthy" (that's /v1/providers)."""
+        return {"status": "ok"}
+
     @app.post("/v1/chat/completions")
     async def chat(req: ChatRequest, request: Request, p: Principal = Depends(principal)):
         rec = record(request)

@@ -1,8 +1,6 @@
-groq>=1.7
-httpx
-pydantic>=2
-pytest
-fastapi
-uvicorn
-# optional, only for scripts/semantic_threshold.py:
-# spacy + en_core_web_md, or fastembed
+# Runtime dependencies, pinned so every build installs the same versions.
+fastapi==0.166.0
+uvicorn==0.54.0
+pydantic==2.13.5
+httpx==0.29.0
+groq==1.7.0

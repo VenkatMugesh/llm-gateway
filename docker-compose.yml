@@ -1,0 +1,16 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DEMO_API_KEY: ${DEMO_API_KEY:?set DEMO_API_KEY in .env (copy .env.example)}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_FAST_PRICE_IN: ${GROQ_FAST_PRICE_IN:-0}
+      GROQ_FAST_PRICE_OUT: ${GROQ_FAST_PRICE_OUT:-0}
+      GROQ_SMART_PRICE_IN: ${GROQ_SMART_PRICE_IN:-0}
+      GROQ_SMART_PRICE_OUT: ${GROQ_SMART_PRICE_OUT:-0}
+      GROQ_RPM: ${GROQ_RPM:-30}
+      GROQ_TPM: ${GROQ_TPM:-6000}
+      MAX_IN_FLIGHT: ${MAX_IN_FLIGHT:-8}
+    restart: unless-stopped
