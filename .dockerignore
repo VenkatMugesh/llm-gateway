@@ -1,0 +1,12 @@
+# Keep secrets and junk out of the build context (everything here could end up in an image layer).
+.env
+.env.*
+keys.json
+.git
+.github
+__pycache__
+*.pyc
+.pytest_cache
+.venv
+tests
+scripts
