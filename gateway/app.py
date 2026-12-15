@@ -232,6 +232,8 @@ def create_app(keys: dict[str, KeyRecord], clock=None, routes=None,
     async def providers(request: Request, p: Principal = Depends(principal)):
         require(p, "stats:read")      # provider health is shared; tenant numbers never appear here
         out = request.app.state.metrics.provider_stats()
+        for name, br in request.app.state.router.breakers.items():
+            out.setdefault(name, {})["breaker"] = br.state
         for name, lim in request.app.state.router.limiters.items():
             out.setdefault(name, {})["limiter"] = {
                 "requests_left": round(lim.requests.tokens, 1), "tokens_left": round(lim.tokens.tokens),

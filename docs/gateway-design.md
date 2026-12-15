@@ -396,6 +396,8 @@ Redis would let several gateway instances share buckets and breakers, but adds a
 - **Configuration from environment only** (12-factor): `DEMO_API_KEY` or `GATEWAY_KEYS_FILE` (hashes only), `GROQ_API_KEY`, `GROQ_RPM`, `GROQ_TPM`, `MAX_IN_FLIGHT`, prices. The gateway refuses to start with no key source. Without `GROQ_API_KEY` it uses fake providers, so the demo and CI need no secrets.
 - **CI (GitHub Actions):** job 1 runs the test suite; job 2 (only if tests pass) builds the image, starts it, waits for `/healthz`, sends one chat request, and prints the container logs on failure.
 
+- **MCP server (separate process):** `gateway_mcp/server.py` exposes two read-only tools (`tenant_usage`, `provider_health`) to AI assistants over stdio. It is a client of the gateway's HTTP API with a viewer key: no gateway internals, no chat permission, tenant fixed by the key. Not part of the gateway image.
+
 ---
 
 ## 14. Milestones (as built)
@@ -412,6 +414,7 @@ Built in this order, each step with its tests before the next:
 8. Provider limiter (95%, AIMD), tenant priority, per-provider attempt timeouts
 9. Simulated provider, admission limit, load test, fault injector
 10. Entrypoint from environment, health check, Docker image, compose, CI, README
+11. Read-only MCP server for tenant usage and provider health
 
 ---
 

@@ -82,9 +82,27 @@ Without Docker:
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-python -m pytest -q                                   # 111 tests
+python -m pytest -q                                   # 117 tests
 DEMO_API_KEY=dev-key uvicorn gateway.main:app --port 8000
 python -m scripts.load_test                           # overload and fault runs
+```
+
+## Ask the gateway from an AI assistant (MCP)
+
+`gateway_mcp/server.py` is a small read-only MCP server. An assistant such as Claude Code or Claude Desktop can then answer "what has my tenant spent?" or "which provider is slow right now?" from live gateway numbers.
+
+| Tool | Returns |
+|---|---|
+| `tenant_usage` | requests, cost (USD), cache hits and savings, quota left this minute, for the key's tenant |
+| `provider_health(provider?)` | breaker state, error rate, p50/p95 latency, rate-limiter factor per provider |
+
+It calls the gateway's HTTP API with a **viewer** key, so it can read stats but never send chat requests, and the tenant comes from the key, never from a tool argument.
+
+```bash
+pip install -r requirements-mcp.txt
+python -m scripts.new_key acme viewer          # add the row to keys.json, keep the raw key
+claude mcp add --env GATEWAY_URL=http://127.0.0.1:8000 --env GATEWAY_VIEWER_KEY=gw_live_... \
+  --transport stdio llm-gateway -- python /absolute/path/to/repo/gateway_mcp/server.py
 ```
 
 ## Configuration
@@ -128,5 +146,6 @@ gateway/
   observability.py    request id, canonical log line, stats
   providers/          Groq adapter, fake and simulated providers, fault injector
 scripts/              load test, key generator, semantic-threshold experiments
-tests/                111 tests, no network, fake clocks
+gateway_mcp/          read-only MCP server (tenant usage, provider health)
+tests/                117 tests, no network, fake clocks
 ```
